@@ -98,9 +98,11 @@ func RegisterBeanPostprocessor(beanType reflect.Type, postprocessor func(bean an
 // RegisterBeanConfiguration registers a configuration for beans that declare a
 // method Configure(config C) error. After SetContext and before PostConstruct,
 // the container passes Configure the one registered configuration whose dynamic
-// type is assignable to C. Initialization fails if there is none or more than
-// one, or if Configure returns an error. Every registration form and scope is
-// configured. Methods named Configure with another signature are not called.
+// type is assignable to C. If none is assignable, Configure is not called, so
+// a bean that requires a configuration should check for it in PostConstruct.
+// Initialization fails if more than one is assignable, or if Configure returns
+// an error. Every registration form and scope is configured. Methods named
+// Configure with another signature are not called.
 //
 // One configuration may be registered per type; nil values are rejected.
 // Registration must precede startup, and Close clears all configurations.
@@ -549,9 +551,11 @@ func validateFactoryInstance(beanInstance any) error {
 }
 
 // applyConfiguration passes the one registered configuration assignable to the
-// parameter of the bean's Configure method. It looks the configuration up on
-// every call: the registry is frozen while lookups run, and Configure may itself
-// look up other beans.
+// parameter of the bean's Configure method. A bean with no assignable
+// configuration is left alone: Configure is found by name, so it may be an
+// unrelated method of a type that does not use bean configuration. It looks the
+// configuration up on every call: the registry is frozen while lookups run, and
+// Configure may itself look up other beans.
 func (c *container) applyConfiguration(beanID string, instance any) error {
 	method := reflect.ValueOf(instance).MethodByName("Configure")
 	if !method.IsValid() || !isConfigureMethod(method.Type()) {
@@ -564,7 +568,9 @@ func (c *container) applyConfiguration(beanID string, instance any) error {
 		}
 	}
 	if len(candidates) == 0 {
-		return errors.New("no configuration found for bean: " + beanID)
+		currentLogger().Debug("skipping Configure without a matching configuration",
+			"beanID", beanID, "parameterType", method.Type().In(0).String())
+		return nil
 	}
 	if len(candidates) > 1 {
 		return errors.New("more than one configuration found for bean: " + beanID)

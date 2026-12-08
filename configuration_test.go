@@ -3,6 +3,7 @@ package di
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"sync"
 	"testing"
@@ -135,10 +136,21 @@ func TestAmbiguousConfigurationFailsInitialization(t *testing.T) {
 	require.EqualError(t, InitializeContainer(), "more than one configuration found for bean: bean")
 }
 
-// A bean that declares Configure needs its configuration. A missing one, or one
-// registered with a type that is not assignable to the parameter, must fail
-// startup instead of leaving the bean unconfigured.
-func TestMissingConfigurationFailsInitialization(t *testing.T) {
+type configureCallRecorder struct {
+	_      Scope `di.scope:"prototype"`
+	called bool
+}
+
+func (b *configureCallRecorder) Configure(*poolConfiguration) error {
+	b.called = true
+	return nil
+}
+
+// Configure is found by name, so a bean may declare it for reasons unrelated to
+// bean configuration. Without an assignable configuration, including one
+// registered with a type that is not assignable to the parameter, Configure is
+// skipped instead of failing startup.
+func TestConfigureIsSkippedWithoutConfiguration(t *testing.T) {
 	for name, configurations := range map[string][]any{
 		"none":       nil,
 		"other type": {&cacheConfiguration{}},
@@ -149,12 +161,77 @@ func TestMissingConfigurationFailsInitialization(t *testing.T) {
 			for _, configuration := range configurations {
 				require.NoError(t, RegisterBeanConfiguration(configuration))
 			}
-			_, err := RegisterBean("prototype", reflect.TypeFor[*configuredPrototype]())
+			_, err := RegisterBean("prototype", reflect.TypeFor[*configureCallRecorder]())
 			require.NoError(t, err)
 			require.NoError(t, InitializeContainer())
-			_, err = GetInstanceSafe("prototype")
-			require.EqualError(t, err, "no configuration found for bean: prototype")
+			instance, err := GetInstanceSafe("prototype")
+			require.NoError(t, err)
+			require.False(t, instance.(*configureCallRecorder).called)
 		})
+	}
+}
+
+type clientOptions struct{ timeout time.Duration }
+
+type thirdPartyClient struct{ options *clientOptions }
+
+func (c *thirdPartyClient) Configure(options *clientOptions) error {
+	c.options = options
+	return nil
+}
+
+type ptrConfBase struct{ configuration *poolConfiguration }
+
+func (b *ptrConfBase) Configure(configuration *poolConfiguration) error {
+	b.configuration = configuration
+	return nil
+}
+
+type ptrConfBean struct{ *ptrConfBase }
+
+// Beans of types that declare or promote an unrelated Configure method, such as
+// supplied instances and factory results of types the application does not own,
+// initialize as they did before bean configuration existed. A Configure method
+// promoted through a nil embedded pointer is not called, so it cannot panic.
+func TestUnrelatedConfigureMethodsDoNotFailStartup(t *testing.T) {
+	for name, test := range map[string]struct {
+		register func() error
+		check    func(t *testing.T, bean any)
+	}{
+		"supplied instance": {
+			func() error {
+				_, err := RegisterBeanInstance("bean", &thirdPartyClient{options: &clientOptions{timeout: time.Second}})
+				return err
+			},
+			func(t *testing.T, bean any) {
+				require.Equal(t, time.Second, bean.(*thirdPartyClient).options.timeout)
+			},
+		},
+		"factory result": {
+			func() error {
+				_, err := RegisterBeanFactory("bean", Singleton, func(context.Context) (any, error) {
+					return &thirdPartyClient{}, nil
+				})
+				return err
+			},
+			func(t *testing.T, bean any) { require.Nil(t, bean.(*thirdPartyClient).options) },
+		},
+		"promoted through nil embedded pointer": {
+			func() error { _, err := RegisterBean("bean", reflect.TypeFor[*ptrConfBean]()); return err },
+			func(t *testing.T, bean any) { require.Nil(t, bean.(*ptrConfBean).ptrConfBase) },
+		},
+	} {
+		for _, registerOther := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/other configuration registered=%t", name, registerOther), func(t *testing.T) {
+				defer resetContainer()
+				if registerOther {
+					require.NoError(t, RegisterBeanConfiguration(&cacheConfiguration{}))
+				}
+				require.NoError(t, test.register())
+				require.NoError(t, InitializeContainer())
+				test.check(t, GetInstance("bean"))
+			})
+		}
 	}
 }
 
@@ -167,7 +244,8 @@ func TestRegisterBeanConfigurationRejectsNil(t *testing.T) {
 	require.EqualError(t, RegisterBeanConfiguration(map[string]string(nil)), "bean configuration must not be nil")
 	_, err := RegisterBean("bean", reflect.TypeFor[*anyConfigurationBean]())
 	require.NoError(t, err)
-	require.EqualError(t, InitializeContainer(), "no configuration found for bean: bean")
+	require.NoError(t, InitializeContainer())
+	require.Nil(t, GetInstance("bean").(*anyConfigurationBean).configuration)
 }
 
 type configurationOrderDependency struct {

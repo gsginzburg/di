@@ -253,6 +253,13 @@ func (r *UserRepository) Configure(config *PoolConfig) error {
 	return nil
 }
 
+func (r *UserRepository) PostConstruct() error {
+	if r.config == nil {
+		return fmt.Errorf("pool configuration is not registered")
+	}
+	return nil
+}
+
 func registerRepository(config *PoolConfig) error {
 	if err := di.RegisterBeanConfiguration(config); err != nil {
 		return err
@@ -265,12 +272,15 @@ func registerRepository(config *PoolConfig) error {
 `Configure` runs for every registration form and scope, after field injection
 and `SetContext` and before `PostConstruct`. The container passes the one
 registered configuration whose type is assignable to the parameter, which may
-be an interface. It is an initialization error if none or more than one is
-assignable, or if `Configure` returns an error. Methods named `Configure` with
-another signature are not called. A `Configure` method promoted from an
-embedded struct is called; two promoted from the same depth are ambiguous in Go,
-so neither is. One configuration can be registered per type, `nil` is rejected,
-and `di.Close()` clears configurations with the other registrations.
+be an interface. If none is assignable, `Configure` is not called, so beans
+with an unrelated `Configure` method keep working. A bean that requires its
+configuration should check in `PostConstruct` that it received one. It is an
+initialization error if more than one configuration is assignable, or if
+`Configure` returns an error. Methods named `Configure` with another signature
+are not called. A `Configure` method promoted from an embedded struct is
+called; two promoted from the same depth are ambiguous in Go, so neither is.
+One configuration can be registered per type, `nil` is rejected, and
+`di.Close()` clears configurations with the other registrations.
 
 Independent startup roots and type-matching candidates are visited in sorted
 bean-ID order. Dependencies take precedence over that order. Field injection
