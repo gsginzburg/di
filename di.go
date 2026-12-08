@@ -39,6 +39,7 @@ const (
 	unsupportedDependencyType        = "unsupported dependency type: all injections must be done by pointer, interface, slice or map"
 	beanAlreadyRegistered            = "bean with such ID is already registered, overwriting it"
 	requestScopedBeansCantBeInjected = "request-scoped beans can't be injected: they can only be retrieved from the web-context"
+	embeddedPointersCantBeInjected   = "embedded struct pointers can't receive field injection: embed the struct by value or inject the pointer with di.inject"
 )
 
 var initializeShutdownLock sync.Mutex
@@ -215,7 +216,9 @@ func RegisterBean(beanID string, beanType reflect.Type) (overwritten bool, err e
 }
 
 // validateInjectionFields checks the tagged fields of a struct and of the
-// untagged structs it embeds by value, which receive injection as well.
+// untagged structs it embeds by value, which receive injection as well. An
+// untagged embedded struct pointer is nil when the bean is allocated, so its
+// tagged fields could never be injected and are rejected instead of ignored.
 func validateInjectionFields(structType reflect.Type) error {
 	for field := range structType.Fields() {
 		if _, ok := field.Tag.Lookup(string(inject)); !ok {
@@ -223,6 +226,9 @@ func validateInjectionFields(structType reflect.Type) error {
 				if err := validateInjectionFields(field.Type); err != nil {
 					return err
 				}
+			}
+			if field.Anonymous && isStructPointer(field.Type) && hasInjectionFields(field.Type.Elem(), make(map[reflect.Type]bool)) {
+				return errors.New(embeddedPointersCantBeInjected)
 			}
 			continue
 		}
@@ -235,6 +241,32 @@ func validateInjectionFields(structType reflect.Type) error {
 		}
 	}
 	return nil
+}
+
+// hasInjectionFields reports whether a struct, or a struct it embeds by value
+// or by pointer, has a di.inject field. Seen types stop recursive embeddings.
+func hasInjectionFields(structType reflect.Type, seen map[reflect.Type]bool) bool {
+	if seen[structType] {
+		return false
+	}
+	seen[structType] = true
+	for field := range structType.Fields() {
+		if _, ok := field.Tag.Lookup(string(inject)); ok {
+			return true
+		}
+		if !field.Anonymous {
+			continue
+		}
+		if field.Type.Kind() == reflect.Struct && hasInjectionFields(field.Type, seen) ||
+			isStructPointer(field.Type) && hasInjectionFields(field.Type.Elem(), seen) {
+			return true
+		}
+	}
+	return false
+}
+
+func isStructPointer(t reflect.Type) bool {
+	return t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Struct
 }
 
 // RegisterBeanInstance registers an existing non-nil pointer as a Singleton.

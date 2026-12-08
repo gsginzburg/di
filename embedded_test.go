@@ -95,3 +95,56 @@ func TestRegisterBeanRejectsUnsupportedEmbeddedFields(t *testing.T) {
 		})
 	}
 }
+
+type EmbeddedPointerBase struct {
+	*EmbeddedPointerBase
+	*EmbeddedBase
+}
+
+type EmbeddedRecursivePointer struct {
+	*EmbeddedRecursivePointer
+	Name string
+}
+
+// A container-allocated bean has nil embedded pointers, so di.inject fields
+// reachable only through an untagged embedded pointer would silently stay
+// unset. RegisterBean must reject such types, including recursive embeddings.
+func TestRegisterBeanRejectsInjectionThroughEmbeddedPointers(t *testing.T) {
+	for _, beanType := range []reflect.Type{
+		reflect.TypeFor[*struct{ *EmbeddedBase }](),
+		reflect.TypeFor[*struct{ EmbeddedPointerBase }](),
+		reflect.TypeFor[*struct{ *EmbeddedPointerBase }](),
+	} {
+		t.Run(beanType.String(), func(t *testing.T) {
+			defer resetContainer()
+			overwritten, err := RegisterBean("bean", beanType)
+			require.False(t, overwritten)
+			require.EqualError(t, err, embeddedPointersCantBeInjected)
+		})
+	}
+}
+
+// Embedded pointers without injectable fields are left alone, and a tagged
+// embedded pointer or interface is an ordinary dependency.
+func TestEmbeddedPointersAndInterfaces(t *testing.T) {
+	defer resetContainer()
+	type bean struct {
+		*EmbeddedRecursivePointer
+		*EmbeddedBase `di.inject:"base"`
+		someInterface `di.inject:"other"`
+	}
+	_, err := RegisterBean("dependency", reflect.TypeFor[*embeddedDependency]())
+	require.NoError(t, err)
+	_, err = RegisterBean("base", reflect.TypeFor[*EmbeddedBase]())
+	require.NoError(t, err)
+	_, err = RegisterBean("other", reflect.TypeFor[*otherBean]())
+	require.NoError(t, err)
+	_, err = RegisterBean("bean", reflect.TypeFor[*bean]())
+	require.NoError(t, err)
+	require.NoError(t, InitializeContainer())
+	instance := GetInstance("bean").(*bean)
+	require.Nil(t, instance.EmbeddedRecursivePointer)
+	require.Same(t, GetInstance("base"), instance.EmbeddedBase)
+	require.Same(t, GetInstance("dependency"), instance.Dependency)
+	require.Same(t, GetInstance("other"), instance.someInterface)
+}
