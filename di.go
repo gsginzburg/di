@@ -323,28 +323,27 @@ func getScope(bean reflect.Type) (*Scope, error) {
 // current resolution's resolver so construction tracks dependency ownership.
 func (c *container) injectDependencies(beanID string, instance any, resolve func(string) (any, error)) error {
 	currentLogger().Debug("injecting dependencies", "beanID", beanID)
-	return c.injectDependenciesWithType(c.beans[beanID].Elem(), beanID, instance, resolve)
+	return c.injectStructFields(beanID, reflect.ValueOf(instance).Elem(), resolve)
 }
 
-func (c *container) injectDependenciesWithType(instanceElement reflect.Type, beanID string, instance any, resolve func(string) (any, error)) error {
-	for i := range instanceElement.NumField() {
-		field := instanceElement.Field(i)
-		if field.Type.Kind() == reflect.Struct && field.Anonymous {
-			fieldToInject := reflect.ValueOf(instance).Elem().Field(i)
-			if err := c.injectDependenciesWithType(field.Type, beanID, fieldToInject.Addr().Interface(), resolve); err != nil {
-				return err
-			}
-			continue
-		}
+// injectStructFields fills the tagged fields of an addressable struct value and,
+// recursively, of the untagged structs it embeds by value. Fields reached through
+// unexported fields or embedded structs of unexported types are set via their address.
+func (c *container) injectStructFields(beanID string, instance reflect.Value, resolve func(string) (any, error)) error {
+	for field, target := range instance.Fields() {
 		dependency, ok := field.Tag.Lookup(string(inject))
 		if !ok {
+			if field.Anonymous && field.Type.Kind() == reflect.Struct {
+				if err := c.injectStructFields(beanID, target, resolve); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		optionalDependency, err := isOptional(field)
 		if err != nil {
 			return err
 		}
-		target := reflect.ValueOf(instance).Elem().Field(i)
 		target = reflect.NewAt(target.Type(), unsafe.Pointer(target.UnsafeAddr())).Elem()
 		switch target.Kind() {
 		case reflect.Pointer, reflect.Interface:
