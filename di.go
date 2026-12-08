@@ -524,12 +524,12 @@ func validateFactoryInstance(beanInstance any) error {
 
 // applyConfiguration looks up the configuration on every call. The registry is
 // frozen while lookups run, and Configure may itself look up other beans.
-func applyConfiguration(instance any) error {
+func (c *container) applyConfiguration(instance any) error {
 	method := reflect.ValueOf(instance).MethodByName("Configure")
 	if !method.IsValid() || method.Type().NumIn() != 1 {
 		return nil
 	}
-	for configType, config := range configurations {
+	for configType, config := range c.configurations {
 		if configType.AssignableTo(method.Type().In(0)) {
 			val := method.Call([]reflect.Value{reflect.ValueOf(config)})
 			if val[0].Interface() != nil {
@@ -546,7 +546,7 @@ func (c *container) initializeInstance(ctx context.Context, beanID string, insta
 		impl.SetContext(ctx)
 	}
 	// Configure first, then PostConstruct
-	if err := applyConfiguration(instance); err != nil {
+	if err := c.applyConfiguration(instance); err != nil {
 		return err
 	}
 	if impl, ok := instance.(InitializingBean); ok {
@@ -642,8 +642,9 @@ func GetBeanScopes() map[string]Scope {
 // Close stops new lookups, waits for active lookups, and closes singletons in
 // reverse initialization order. Close errors are logged and cleanup continues.
 // Concurrent callers wait for the same shutdown and container reset to finish.
-// It also waits for startup or rollback in progress. All registrations and
-// postprocessors are cleared, allowing a fresh registration and startup cycle.
+// It also waits for startup or rollback in progress. All registrations,
+// postprocessors, and configurations are cleared, allowing a fresh registration
+// and startup cycle.
 // Supplied instances can be closed even if InitializeContainer was never called.
 // Stop application work before calling Close: returned beans can outlive a lookup.
 // Do not call Close from a factory, initialization callback, or bean closer, or
@@ -695,4 +696,5 @@ func resetContainerWithoutLock() {
 	singletonInstances = make(map[string]any)
 	userCreatedInstances = make(map[string]bool)
 	beanPostprocessors = make(map[reflect.Type][]func(bean any) error)
+	configurations = make(map[reflect.Type]any)
 }

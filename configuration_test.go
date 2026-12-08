@@ -55,3 +55,18 @@ func TestConfigureCanLookUpConfiguredBeans(t *testing.T) {
 	}
 	require.Same(t, configuration, GetInstance("bean").(*configurationLookupBean).prototype.configuration)
 }
+
+// Close clears registrations for a fresh cycle, so the next cycle can register
+// a configuration of the same type and its beans must receive the new value.
+func TestCloseClearsConfigurations(t *testing.T) {
+	defer resetContainer()
+	for _, url := range []string{"postgres://first", "postgres://second"} {
+		configuration := &poolConfiguration{URL: url}
+		require.NoError(t, RegisterBeanConfiguration(configuration))
+		_, err := RegisterBean("prototype", reflect.TypeFor[*configuredPrototype]())
+		require.NoError(t, err)
+		require.NoError(t, InitializeContainer())
+		require.Same(t, configuration, GetInstance("prototype").(*configuredPrototype).configuration)
+		Close()
+	}
+}

@@ -68,6 +68,7 @@ type container struct {
 	factories      map[string]func(context.Context) (any, error)
 	scopes         map[string]Scope
 	postprocessors map[reflect.Type][]func(any) error
+	configurations map[reflect.Type]any
 	mu             sync.Mutex
 	singletons     map[string]*beanNode
 	starting       bool
@@ -82,7 +83,7 @@ type container struct {
 func newContainer() *container {
 	c := &container{
 		beans: beans, factories: beanFactories, scopes: scopes,
-		postprocessors: beanPostprocessors, singletons: make(map[string]*beanNode),
+		postprocessors: beanPostprocessors, configurations: configurations, singletons: make(map[string]*beanNode),
 		starting: true, startupClosed: make(map[any]bool), provided: make(map[any]bool),
 	}
 	for _, id := range c.ids(Singleton) {
