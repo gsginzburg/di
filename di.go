@@ -54,9 +54,7 @@ var scopes = make(map[string]Scope)
 var singletonInstances = make(map[string]any)
 var userCreatedInstances = make(map[string]bool)
 var beanPostprocessors = make(map[reflect.Type][]func(bean any) error)
-var configureInstanceLock sync.RWMutex
 var configurations = make(map[reflect.Type]any)
-var configurationTypeCache = make(map[reflect.Type]reflect.Type)
 
 // InitializingBean provides a callback after field injection and context setup.
 type InitializingBean interface {
@@ -524,36 +522,20 @@ func validateFactoryInstance(beanInstance any) error {
 	return nil
 }
 
-func applyConfiguration(beanType reflect.Type, instance any) error {
-	configureInstanceLock.RLock()
-	configType, ok := configurationTypeCache[beanType]
-	configureInstanceLock.RUnlock()
-
-	if ok {
-		if configType != nil {
-			method := reflect.ValueOf(instance).MethodByName("Configure")
-			config := configurations[configType]
+// applyConfiguration looks up the configuration on every call. The registry is
+// frozen while lookups run, and Configure may itself look up other beans.
+func applyConfiguration(instance any) error {
+	method := reflect.ValueOf(instance).MethodByName("Configure")
+	if !method.IsValid() || method.Type().NumIn() != 1 {
+		return nil
+	}
+	for configType, config := range configurations {
+		if configType.AssignableTo(method.Type().In(0)) {
 			val := method.Call([]reflect.Value{reflect.ValueOf(config)})
 			if val[0].Interface() != nil {
 				return val[0].Interface().(error)
 			}
-		}
-		return nil
-	}
-	configureInstanceLock.Lock()
-	defer configureInstanceLock.Unlock()
-	configurationTypeCache[beanType] = nil
-	for configType, config := range configurations {
-		method := reflect.ValueOf(instance).MethodByName("Configure")
-		if method.IsValid() && method.Type().NumIn() == 1 {
-			if configType.AssignableTo(method.Type().In(0)) {
-				configurationTypeCache[beanType] = configType
-				val := method.Call([]reflect.Value{reflect.ValueOf(config)})
-				if val[0].Interface() != nil {
-					return val[0].Interface().(error)
-				}
-				break
-			}
+			break
 		}
 	}
 	return nil
@@ -564,7 +546,7 @@ func (c *container) initializeInstance(ctx context.Context, beanID string, insta
 		impl.SetContext(ctx)
 	}
 	// Configure first, then PostConstruct
-	if err := applyConfiguration(reflect.TypeOf(instance), instance); err != nil {
+	if err := applyConfiguration(instance); err != nil {
 		return err
 	}
 	if impl, ok := instance.(InitializingBean); ok {
