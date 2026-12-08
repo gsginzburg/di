@@ -111,3 +111,46 @@ func TestConfigureMethodsOfOtherShapesAreNotCalled(t *testing.T) {
 		})
 	}
 }
+
+type cacheConfiguration struct{ Size int }
+
+type anyConfigurationBean struct{ configuration any }
+
+func (b *anyConfigurationBean) Configure(configuration any) error {
+	b.configuration = configuration
+	return nil
+}
+
+// A Configure method whose parameter accepts several registered configurations
+// must fail instead of receiving whichever one map iteration yields first.
+func TestAmbiguousConfigurationFailsInitialization(t *testing.T) {
+	defer resetContainer()
+	require.NoError(t, RegisterBeanConfiguration(&poolConfiguration{}))
+	require.NoError(t, RegisterBeanConfiguration(&cacheConfiguration{}))
+	_, err := RegisterBean("bean", reflect.TypeFor[*anyConfigurationBean]())
+	require.NoError(t, err)
+	require.EqualError(t, InitializeContainer(), "more than one configuration found for bean: bean")
+}
+
+// A bean that declares Configure needs its configuration. A missing one, or one
+// registered with a type that is not assignable to the parameter, must fail
+// startup instead of leaving the bean unconfigured.
+func TestMissingConfigurationFailsInitialization(t *testing.T) {
+	for name, configurations := range map[string][]any{
+		"none":       nil,
+		"other type": {&cacheConfiguration{}},
+		"value type": {poolConfiguration{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer resetContainer()
+			for _, configuration := range configurations {
+				require.NoError(t, RegisterBeanConfiguration(configuration))
+			}
+			_, err := RegisterBean("prototype", reflect.TypeFor[*configuredPrototype]())
+			require.NoError(t, err)
+			require.NoError(t, InitializeContainer())
+			_, err = GetInstanceSafe("prototype")
+			require.EqualError(t, err, "no configuration found for bean: prototype")
+		})
+	}
+}

@@ -522,20 +522,31 @@ func validateFactoryInstance(beanInstance any) error {
 	return nil
 }
 
-// applyConfiguration looks up the configuration on every call. The registry is
-// frozen while lookups run, and Configure may itself look up other beans.
-func (c *container) applyConfiguration(instance any) error {
+// applyConfiguration passes the one registered configuration assignable to the
+// parameter of the bean's Configure method. It looks the configuration up on
+// every call: the registry is frozen while lookups run, and Configure may itself
+// look up other beans.
+func (c *container) applyConfiguration(beanID string, instance any) error {
 	method := reflect.ValueOf(instance).MethodByName("Configure")
 	if !method.IsValid() || !isConfigureMethod(method.Type()) {
 		return nil
 	}
-	for configType, config := range c.configurations {
-		if configType.AssignableTo(method.Type().In(0)) {
-			err, _ := method.Call([]reflect.Value{reflect.ValueOf(config)})[0].Interface().(error)
-			return err
+	var candidates []reflect.Type
+	for configurationType := range c.configurations {
+		if configurationType.AssignableTo(method.Type().In(0)) {
+			candidates = append(candidates, configurationType)
 		}
 	}
-	return nil
+	if len(candidates) == 0 {
+		return errors.New("no configuration found for bean: " + beanID)
+	}
+	if len(candidates) > 1 {
+		return errors.New("more than one configuration found for bean: " + beanID)
+	}
+	currentLogger().Debug("configuring bean", "beanID", beanID, "configurationType", candidates[0].String())
+	configuration := reflect.ValueOf(c.configurations[candidates[0]])
+	err, _ := method.Call([]reflect.Value{configuration})[0].Interface().(error)
+	return err
 }
 
 // isConfigureMethod reports whether a Configure method has the func(T) error
@@ -550,7 +561,7 @@ func (c *container) initializeInstance(ctx context.Context, beanID string, insta
 		impl.SetContext(ctx)
 	}
 	// Configure first, then PostConstruct
-	if err := c.applyConfiguration(instance); err != nil {
+	if err := c.applyConfiguration(beanID, instance); err != nil {
 		return err
 	}
 	if impl, ok := instance.(InitializingBean); ok {
