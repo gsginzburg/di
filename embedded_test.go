@@ -1,7 +1,11 @@
 package di
 
 import (
+	"context"
+	"errors"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -147,4 +151,178 @@ func TestEmbeddedPointersAndInterfaces(t *testing.T) {
 	require.Same(t, GetInstance("base"), instance.EmbeddedBase)
 	require.Same(t, GetInstance("dependency"), instance.Dependency)
 	require.Same(t, GetInstance("other"), instance.someInterface)
+}
+
+type EmbeddedLevel3 struct {
+	Dependency3 *embeddedDependency `di.inject:"dependency"`
+	Missing     someInterface       `di.inject:"missing" di.optional:"true"`
+}
+
+type EmbeddedLevel2 struct {
+	EmbeddedLevel3
+	Dependency2 *embeddedDependency   `di.inject:""`
+	All         []*embeddedDependency `di.inject:""`
+}
+
+type embeddedLevel1 struct {
+	EmbeddedLevel2
+	dependency1 *embeddedDependency `di.inject:""`
+}
+
+func (l *embeddedLevel1) embeddedDependencies() []*embeddedDependency {
+	return []*embeddedDependency{l.dependency1, l.Dependency2, l.Dependency3, l.All[0]}
+}
+
+type embeddedSingleton struct {
+	_ Scope `di.scope:"singleton"`
+	embeddedLevel1
+}
+
+type embeddedPrototype struct {
+	_ Scope `di.scope:"prototype"`
+	embeddedLevel1
+}
+
+type embeddedRequest struct {
+	_ Scope `di.scope:"request"`
+	embeddedLevel1
+}
+
+// Fields of structs embedded by value, at any depth and with any visibility,
+// are injected like the bean's own fields in every scope, including optional
+// fields and collections.
+func TestInjectionIntoNestedEmbeddedStructsForEveryScope(t *testing.T) {
+	for _, test := range []struct {
+		beanType reflect.Type
+		resolve  func() any
+	}{
+		{reflect.TypeFor[*embeddedSingleton](), func() any { return GetInstance("bean") }},
+		{reflect.TypeFor[*embeddedPrototype](), func() any { return GetInstance("bean") }},
+		{reflect.TypeFor[*embeddedRequest](), func() any { return getRequestBeanInstance(context.Background(), "bean") }},
+	} {
+		t.Run(test.beanType.String(), func(t *testing.T) {
+			defer resetContainer()
+			_, err := RegisterBean("dependency", reflect.TypeFor[*embeddedDependency]())
+			require.NoError(t, err)
+			_, err = RegisterBean("bean", test.beanType)
+			require.NoError(t, err)
+			require.NoError(t, InitializeContainer())
+			bean := test.resolve().(interface{ embeddedDependencies() []*embeddedDependency })
+			dependency := GetInstance("dependency")
+			for _, injected := range bean.embeddedDependencies() {
+				require.Same(t, dependency, injected)
+			}
+		})
+	}
+}
+
+type EmbeddedClashFirst struct {
+	Dependency *embeddedDependency `di.inject:"first"`
+}
+
+type EmbeddedClashSecond struct {
+	Dependency *embeddedDependency `di.inject:"second"`
+}
+
+// Promoted field names may clash or be shadowed; every field is still a
+// distinct field and receives its own dependency.
+func TestEmbeddedFieldsWithClashingNames(t *testing.T) {
+	defer resetContainer()
+	type bean struct {
+		EmbeddedClashFirst
+		EmbeddedClashSecond
+		Dependency *embeddedDependency `di.inject:"third"`
+	}
+	for _, id := range []string{"first", "second", "third"} {
+		_, err := RegisterBean(id, reflect.TypeFor[*embeddedDependency]())
+		require.NoError(t, err)
+	}
+	_, err := RegisterBean("bean", reflect.TypeFor[*bean]())
+	require.NoError(t, err)
+	require.NoError(t, InitializeContainer())
+	instance := GetInstance("bean").(*bean)
+	require.Same(t, GetInstance("first"), instance.EmbeddedClashFirst.Dependency)
+	require.Same(t, GetInstance("second"), instance.EmbeddedClashSecond.Dependency)
+	require.Same(t, GetInstance("third"), instance.Dependency)
+}
+
+type EmbeddedPrototypeScope struct {
+	_ Scope `di.scope:"prototype"`
+}
+
+// Scope tags are read from the bean's own fields only.
+func TestEmbeddedScopeTagIsIgnored(t *testing.T) {
+	defer resetContainer()
+	_, err := RegisterBean("bean", reflect.TypeFor[*struct{ EmbeddedPrototypeScope }]())
+	require.NoError(t, err)
+	require.Equal(t, Singleton, GetBeanScopes()["bean"])
+}
+
+type embeddedClosablePrototype struct {
+	_      Scope `di.scope:"prototype"`
+	closed *atomic.Int32
+}
+
+func (p *embeddedClosablePrototype) Close() error {
+	p.closed.Add(1)
+	return nil
+}
+
+type EmbeddedPrototypeBase struct {
+	Prototype *embeddedClosablePrototype `di.inject:""`
+}
+
+type embeddedFailingPrototype struct {
+	_ Scope `di.scope:"prototype"`
+	EmbeddedPrototypeBase
+}
+
+func (*embeddedFailingPrototype) PostConstruct() error { return errors.New("failed") }
+
+// Prototypes injected into embedded fields belong to the resolution like any
+// other dependency, so a failed resolution closes them.
+func TestFailedResolutionClosesEmbeddedPrototypeDependencies(t *testing.T) {
+	defer resetContainer()
+	var closed atomic.Int32
+	require.NoError(t, RegisterBeanPostprocessor(reflect.TypeFor[*embeddedClosablePrototype](), func(bean any) error {
+		bean.(*embeddedClosablePrototype).closed = &closed
+		return nil
+	}))
+	_, err := RegisterBean("prototype", reflect.TypeFor[*embeddedClosablePrototype]())
+	require.NoError(t, err)
+	_, err = RegisterBean("bean", reflect.TypeFor[*embeddedFailingPrototype]())
+	require.NoError(t, err)
+	require.NoError(t, InitializeContainer())
+	_, err = GetInstanceSafe("bean")
+	require.EqualError(t, err, "failed")
+	require.Equal(t, int32(1), closed.Load())
+}
+
+type embeddedConcurrentPrototype struct {
+	_ Scope `di.scope:"prototype"`
+	EmbeddedBase
+}
+
+// Concurrent resolutions inject embedded fields of their own instances.
+func TestConcurrentInjectionIntoEmbeddedStructs(t *testing.T) {
+	defer resetContainer()
+	_, err := RegisterBean("dependency", reflect.TypeFor[*embeddedDependency]())
+	require.NoError(t, err)
+	_, err = RegisterBean("bean", reflect.TypeFor[*embeddedConcurrentPrototype]())
+	require.NoError(t, err)
+	require.NoError(t, InitializeContainer())
+	dependency := GetInstance("dependency")
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			instance, err := GetInstanceSafe("bean")
+			if err == nil && instance.(*embeddedConcurrentPrototype).Dependency != dependency {
+				err = errors.New("embedded dependency was not injected")
+			}
+			if err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
 }
