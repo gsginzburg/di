@@ -100,12 +100,25 @@ func RegisterBeanConfiguration[T any](configuration T) error {
 	if containerState != uninitialized {
 		return errors.New("container is already initialized: can't register bean configuration")
 	}
+	if isNil(reflect.ValueOf(configuration)) {
+		return errors.New("bean configuration must not be nil")
+	}
 	confType := reflect.TypeOf(configuration)
 	if _, contains := configurations[confType]; contains {
 		return errors.New("configuration of this type is already registered")
 	}
 	configurations[confType] = configuration
 	return nil
+}
+
+func isNil(value reflect.Value) bool {
+	switch value.Kind() {
+	case reflect.Invalid:
+		return true
+	case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.Slice, reflect.UnsafePointer:
+		return value.IsNil()
+	}
+	return false
 }
 
 // InitializeContainer creates, wires, and initializes registered singletons.

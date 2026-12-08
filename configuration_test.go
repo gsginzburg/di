@@ -154,3 +154,15 @@ func TestMissingConfigurationFailsInitialization(t *testing.T) {
 		})
 	}
 }
+
+// A nil configuration would crash startup or reach Configure as nil, so it is
+// rejected at registration.
+func TestRegisterBeanConfigurationRejectsNil(t *testing.T) {
+	defer resetContainer()
+	require.EqualError(t, RegisterBeanConfiguration[any](nil), "bean configuration must not be nil")
+	require.EqualError(t, RegisterBeanConfiguration((*poolConfiguration)(nil)), "bean configuration must not be nil")
+	require.EqualError(t, RegisterBeanConfiguration(map[string]string(nil)), "bean configuration must not be nil")
+	_, err := RegisterBean("bean", reflect.TypeFor[*anyConfigurationBean]())
+	require.NoError(t, err)
+	require.EqualError(t, InitializeContainer(), "no configuration found for bean: bean")
+}
