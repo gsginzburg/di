@@ -10,8 +10,8 @@
 
 `di` is a process-wide dependency injection container for Go. Register your
 application's components (called **beans**) by type, instance, or factory, then
-initialize the container. It provides field injection, lifecycle hooks, and
-singleton, prototype, and HTTP request scopes.
+initialize the container. It provides field injection, configuration injection,
+lifecycle hooks, and singleton, prototype, and HTTP request scopes.
 
 ## Install
 
@@ -168,14 +168,40 @@ an application-defined struct. The rules are:
 Supplied instances and factory results do **not** receive field injection. Set
 up their fields yourself before returning or registering them.
 
+### Embedded structs
+
+Tagged fields of structs embedded by value are injected like the bean's own
+fields, at any depth, including embedded structs of unexported types. This lets
+several beans share a base type:
+
+```go
+type BaseRepository struct {
+	Pool *Pool `di.inject:"pool"`
+}
+
+type UserRepository struct {
+	BaseRepository
+	Cache Cache `di.inject:""`
+}
+```
+
+Registering `UserRepository` injects both `Pool` and `Cache`. Each embedded field
+is injected separately, even when promoted field names clash. Tagging the
+embedded field itself injects a bean instead, which requires a pointer or
+interface, for example `*BaseRepository` with a `di.inject` tag. An untagged
+embedded struct pointer is nil when the bean is created, so `RegisterBean`
+rejects a type whose `di.inject` fields are reachable only through one. Scope
+tags are read only from the bean's own fields.
+
 ## Initialization and lifecycle hooks
 
 The container wires the dependency graph, initializes field dependencies, and
 then invokes each bean's callbacks in this order:
 
 1. `SetContext(context.Context)`, if it implements `di.ContextAwareBean`.
-2. `PostConstruct() error`, if it implements `di.InitializingBean`.
-3. Registered postprocessors, in registration order, for the bean's exact runtime type.
+2. `Configure(config C) error`, if it declares one; see [Configuration](#configuration).
+3. `PostConstruct() error`, if it implements `di.InitializingBean`.
+4. Registered postprocessors, in registration order, for the bean's exact runtime type.
 
 An error stops initialization. For example, a bean can validate its injected
 configuration before application work begins:
@@ -202,6 +228,49 @@ func registerConfigDefaults() error {
 	})
 }
 ```
+
+### Configuration
+
+Register externalized configuration, such as connection pool settings loaded
+at startup, with `di.RegisterBeanConfiguration`. A bean receives it by declaring
+a `Configure` method that takes the configuration and returns an error:
+
+```go
+type PoolConfig struct {
+	URL      string
+	MaxConns int
+}
+
+type UserRepository struct {
+	config *PoolConfig
+}
+
+func (r *UserRepository) Configure(config *PoolConfig) error {
+	if config.URL == "" {
+		return fmt.Errorf("database URL must not be empty")
+	}
+	r.config = config
+	return nil
+}
+
+func registerRepository(config *PoolConfig) error {
+	if err := di.RegisterBeanConfiguration(config); err != nil {
+		return err
+	}
+	_, err := di.RegisterBean("userRepository", reflect.TypeOf((*UserRepository)(nil)))
+	return err
+}
+```
+
+`Configure` runs for every registration form and scope, after field injection
+and `SetContext` and before `PostConstruct`. The container passes the one
+registered configuration whose type is assignable to the parameter, which may
+be an interface. It is an initialization error if none or more than one is
+assignable, or if `Configure` returns an error. Methods named `Configure` with
+another signature are not called. A `Configure` method promoted from an
+embedded struct is called; two promoted from the same depth are ambiguous in Go,
+so neither is. One configuration can be registered per type, `nil` is rejected,
+and `di.Close()` clears configurations with the other registrations.
 
 Independent startup roots and type-matching candidates are visited in sorted
 bean-ID order. Dependencies take precedence over that order. Field injection
@@ -246,7 +315,8 @@ Stop application work before calling `di.Close()`. It waits for startup or
 rollback, rejects new lookups once shutdown begins, waits for active lookups,
 and closes singletons in reverse initialization order. Concurrent callers wait
 for the same shutdown and container reset. All registrations and postprocessors
-are cleared afterward. Supplied instances can also be closed before startup.
+are cleared afterward, as are configurations. Supplied instances can also be
+closed before startup.
 
 Returned beans can outlive the lookup that created them. Drain handlers and
 background workers, and coordinate outstanding asynchronous request cleanup,

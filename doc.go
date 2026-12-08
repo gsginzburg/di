@@ -2,8 +2,10 @@
 // singleton, prototype, and HTTP request scopes.
 //
 // Register beans by type, instance, or factory before calling InitializeContainer.
-// Type-registered beans receive field injection through di.inject tags. Supplied
-// instances and factory results receive lifecycle callbacks but no field injection.
+// Type-registered beans receive field injection through di.inject tags, including
+// tagged fields of structs they embed by value. Supplied instances and factory
+// results receive lifecycle callbacks but no field injection. Beans with a
+// Configure method receive a configuration registered with RegisterBeanConfiguration.
 // Wait for initialization to succeed before serving requests or sharing beans
 // with application goroutines. Use Middleware to obtain request-scoped beans
 // from an HTTP request's context, and Close to release singletons at shutdown.

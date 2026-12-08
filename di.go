@@ -56,7 +56,8 @@ var userCreatedInstances = make(map[string]bool)
 var beanPostprocessors = make(map[reflect.Type][]func(bean any) error)
 var configurations = make(map[reflect.Type]any)
 
-// InitializingBean provides a callback after field injection and context setup.
+// InitializingBean provides a callback after field injection, context setup, and
+// configuration.
 type InitializingBean interface {
 	// PostConstruct runs before registered postprocessors. Returning an error
 	// fails the lookup or container startup. Hooks in a singleton field cycle
@@ -64,7 +65,7 @@ type InitializingBean interface {
 	PostConstruct() error
 }
 
-// ContextAwareBean receives a context before PostConstruct and postprocessors.
+// ContextAwareBean receives a context before Configure, PostConstruct, and postprocessors.
 // Request beans and their prototype dependencies receive a context derived from
 // the HTTP request; singleton dependencies and standalone prototype resolutions
 // receive context.Background. Failed request initialization cancels its context
@@ -94,6 +95,15 @@ func RegisterBeanPostprocessor(beanType reflect.Type, postprocessor func(bean an
 	return nil
 }
 
+// RegisterBeanConfiguration registers a configuration for beans that declare a
+// method Configure(config C) error. After SetContext and before PostConstruct,
+// the container passes Configure the one registered configuration whose dynamic
+// type is assignable to C. Initialization fails if there is none or more than
+// one, or if Configure returns an error. Every registration form and scope is
+// configured. Methods named Configure with another signature are not called.
+//
+// One configuration may be registered per type; nil values are rejected.
+// Registration must precede startup, and Close clears all configurations.
 func RegisterBeanConfiguration[T any](configuration T) error {
 	initializeShutdownLock.Lock()
 	defer initializeShutdownLock.Unlock()
@@ -188,7 +198,10 @@ func InitializeContainer() (err error) {
 // RegisterBean registers a pointer-to-struct type for allocation and field injection.
 // A di.scope tag selects its scope; without one it is Singleton. For example,
 // reflect.TypeOf((*Service)(nil)) registers *Service. Fields tagged di.inject
-// accept pointers, interfaces, slices, or maps with string keys.
+// accept pointers, interfaces, slices, or maps with string keys. Untagged structs
+// embedded by value are injected the same way, at any depth; a type with di.inject
+// fields reachable only through an untagged embedded struct pointer is rejected.
+// The di.scope tag is read from the bean's own fields only.
 //
 // Registration must precede startup. A valid registration replaces any existing
 // bean with the same ID and returns overwritten=true. Invalid input leaves the
@@ -573,7 +586,6 @@ func (c *container) initializeInstance(ctx context.Context, beanID string, insta
 	if impl, ok := instance.(ContextAwareBean); ok {
 		impl.SetContext(ctx)
 	}
-	// Configure first, then PostConstruct
 	if err := c.applyConfiguration(beanID, instance); err != nil {
 		return err
 	}
