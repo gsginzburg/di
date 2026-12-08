@@ -331,7 +331,9 @@ func (c *container) injectDependenciesWithType(instanceElement reflect.Type, bea
 		field := instanceElement.Field(i)
 		if field.Type.Kind() == reflect.Struct && field.Anonymous {
 			fieldToInject := reflect.ValueOf(instance).Elem().Field(i)
-			c.injectDependenciesWithType(field.Type, beanID, fieldToInject.Addr().Interface(), resolve)
+			if err := c.injectDependenciesWithType(field.Type, beanID, fieldToInject.Addr().Interface(), resolve); err != nil {
+				return err
+			}
 			continue
 		}
 		dependency, ok := field.Tag.Lookup(string(inject))
