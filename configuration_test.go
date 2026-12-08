@@ -70,3 +70,44 @@ func TestCloseClearsConfigurations(t *testing.T) {
 		Close()
 	}
 }
+
+type configureWithoutResult struct{ called bool }
+
+func (b *configureWithoutResult) Configure(*poolConfiguration) { b.called = true }
+
+type configureWithOtherResult struct{ called bool }
+
+func (b *configureWithOtherResult) Configure(*poolConfiguration) int { b.called = true; return 0 }
+
+type configureVariadic struct{ called bool }
+
+func (b *configureVariadic) Configure(...*poolConfiguration) error { b.called = true; return nil }
+
+type configureWithTwoParameters struct{ called bool }
+
+func (b *configureWithTwoParameters) Configure(*poolConfiguration, int) error {
+	b.called = true
+	return nil
+}
+
+// Only Configure methods with the func(T) error signature are configuration
+// callbacks. Other methods named Configure are left alone instead of being
+// called with the wrong arguments or having their results misread.
+func TestConfigureMethodsOfOtherShapesAreNotCalled(t *testing.T) {
+	for _, bean := range []any{
+		&configureWithoutResult{},
+		&configureWithOtherResult{},
+		&configureVariadic{},
+		&configureWithTwoParameters{},
+	} {
+		t.Run(reflect.TypeOf(bean).String(), func(t *testing.T) {
+			defer resetContainer()
+			require.NoError(t, RegisterBeanConfiguration(&poolConfiguration{}))
+			require.NoError(t, RegisterBeanConfiguration([]*poolConfiguration{}))
+			_, err := RegisterBeanInstance("bean", bean)
+			require.NoError(t, err)
+			require.NoError(t, InitializeContainer())
+			require.False(t, reflect.ValueOf(bean).Elem().FieldByName("called").Bool())
+		})
+	}
+}

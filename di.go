@@ -526,19 +526,23 @@ func validateFactoryInstance(beanInstance any) error {
 // frozen while lookups run, and Configure may itself look up other beans.
 func (c *container) applyConfiguration(instance any) error {
 	method := reflect.ValueOf(instance).MethodByName("Configure")
-	if !method.IsValid() || method.Type().NumIn() != 1 {
+	if !method.IsValid() || !isConfigureMethod(method.Type()) {
 		return nil
 	}
 	for configType, config := range c.configurations {
 		if configType.AssignableTo(method.Type().In(0)) {
-			val := method.Call([]reflect.Value{reflect.ValueOf(config)})
-			if val[0].Interface() != nil {
-				return val[0].Interface().(error)
-			}
-			break
+			err, _ := method.Call([]reflect.Value{reflect.ValueOf(config)})[0].Interface().(error)
+			return err
 		}
 	}
 	return nil
+}
+
+// isConfigureMethod reports whether a Configure method has the func(T) error
+// signature. Methods of other shapes are not configuration callbacks.
+func isConfigureMethod(method reflect.Type) bool {
+	return method.NumIn() == 1 && !method.IsVariadic() &&
+		method.NumOut() == 1 && method.Out(0) == reflect.TypeFor[error]()
 }
 
 func (c *container) initializeInstance(ctx context.Context, beanID string, instance any) error {
