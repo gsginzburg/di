@@ -205,23 +205,36 @@ func RegisterBean(beanID string, beanType reflect.Type) (overwritten bool, err e
 	if err != nil {
 		return false, err
 	}
-	beanTypeElement := beanType.Elem()
-	for field := range beanTypeElement.Fields() {
-		if _, ok := field.Tag.Lookup(string(inject)); !ok {
-			continue
-		}
-		if field.Type.Kind() != reflect.Pointer && field.Type.Kind() != reflect.Interface &&
-			field.Type.Kind() != reflect.Slice && field.Type.Kind() != reflect.Map {
-			return false, errors.New(unsupportedDependencyType)
-		}
-		if field.Type.Kind() == reflect.Map && field.Type.Key().Kind() != reflect.String {
-			return false, errors.New(unsupportedDependencyType)
-		}
+	if err = validateInjectionFields(beanType.Elem()); err != nil {
+		return false, err
 	}
 	clearBeanRegistration(beanID)
 	beans[beanID] = beanType
 	scopes[beanID] = *beanScope
 	return overwritten, nil
+}
+
+// validateInjectionFields checks the tagged fields of a struct and of the
+// untagged structs it embeds by value, which receive injection as well.
+func validateInjectionFields(structType reflect.Type) error {
+	for field := range structType.Fields() {
+		if _, ok := field.Tag.Lookup(string(inject)); !ok {
+			if field.Anonymous && field.Type.Kind() == reflect.Struct {
+				if err := validateInjectionFields(field.Type); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if field.Type.Kind() != reflect.Pointer && field.Type.Kind() != reflect.Interface &&
+			field.Type.Kind() != reflect.Slice && field.Type.Kind() != reflect.Map {
+			return errors.New(unsupportedDependencyType)
+		}
+		if field.Type.Kind() == reflect.Map && field.Type.Key().Kind() != reflect.String {
+			return errors.New(unsupportedDependencyType)
+		}
+	}
+	return nil
 }
 
 // RegisterBeanInstance registers an existing non-nil pointer as a Singleton.

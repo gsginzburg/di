@@ -63,3 +63,35 @@ func TestInjectionIntoEmbeddedStructOfUnexportedType(t *testing.T) {
 	require.Same(t, dependency, instance.Dependency)
 	require.Same(t, dependency, instance.dependency)
 }
+
+type EmbeddedInvalidBase struct {
+	Value string `di.inject:""`
+}
+
+type EmbeddedInvalidMapBase struct {
+	Values map[int]*embeddedDependency `di.inject:""`
+}
+
+type EmbeddedNestedInvalidBase struct{ EmbeddedInvalidBase }
+
+// RegisterBean must reject an unsupported di.inject field inside an embedded
+// struct, as it does for the bean's own fields, and keep the previous bean.
+func TestRegisterBeanRejectsUnsupportedEmbeddedFields(t *testing.T) {
+	for _, beanType := range []reflect.Type{
+		reflect.TypeFor[*struct{ EmbeddedInvalidBase }](),
+		reflect.TypeFor[*struct{ EmbeddedInvalidMapBase }](),
+		reflect.TypeFor[*struct{ EmbeddedNestedInvalidBase }](),
+	} {
+		t.Run(beanType.String(), func(t *testing.T) {
+			defer resetContainer()
+			original := new(string)
+			_, err := RegisterBeanInstance("bean", original)
+			require.NoError(t, err)
+			overwritten, err := RegisterBean("bean", beanType)
+			require.False(t, overwritten)
+			require.EqualError(t, err, unsupportedDependencyType)
+			require.NoError(t, InitializeContainer())
+			require.Same(t, original, GetInstance("bean"))
+		})
+	}
+}
