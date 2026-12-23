@@ -1,17 +1,3 @@
-/*
- * Copyright (c) 2024 Go IoC
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
- */
-
 package di
 
 import (
@@ -19,34 +5,37 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"sync"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
-
-var closed bool
 
 type singletonBean struct {
 }
 
 type requestBean struct {
-	Scope Scope `di.scope:"request"`
-	ctx   context.Context
+	Scope  Scope `di.scope:"request"`
+	ctx    context.Context
+	closed chan struct{}
 }
 
 func (rb *requestBean) SetContext(ctx context.Context) {
 	rb.ctx = ctx
+	rb.closed = make(chan struct{})
 }
 
-func (*requestBean) Close() error {
-	closed = true
+func (rb *requestBean) Close() error {
+	close(rb.closed)
 	return nil
 }
 
 func (suite *TestSuite) TestMiddleware() {
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*singletonBean)(nil)))
+	created := make(chan *requestBean, 1)
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*singletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	overwritten, err = RegisterBean("requestBean", reflect.TypeOf((*requestBean)(nil)))
+	overwritten, err = RegisterBean("requestBean", reflect.TypeFor[*requestBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -59,16 +48,97 @@ func (suite *TestSuite) TestMiddleware() {
 		assert.True(suite.T(), ok)
 		assert.NotNil(suite.T(), requestBeanInstance)
 		assert.NotEqual(suite.T(), context.Background(), requestBeanInstance.ctx)
+		created <- requestBeanInstance
 	}))
 	server := httptest.NewServer(middleware)
 	defer server.Close()
-	_, err = http.Get(server.URL)
+	resp, err := http.Get(server.URL)
 	assert.NoError(suite.T(), err)
-	assert.True(suite.T(), closed)
+	if assert.NotNil(suite.T(), resp) {
+		assert.NoError(suite.T(), resp.Body.Close())
+	}
+	select {
+	case bean := <-created:
+		select {
+		case <-bean.closed:
+		case <-time.After(time.Second):
+			assert.Fail(suite.T(), "request bean was not closed")
+		}
+	case <-time.After(time.Second):
+		assert.Fail(suite.T(), "request bean was not closed")
+	}
+}
+
+// countingRequestBean records how many times Close is called, so tests can
+// verify that request cleanup runs exactly once per bean.
+type countingRequestBean struct {
+	Scope  Scope `di.scope:"request"`
+	mu     sync.Mutex
+	closes int
+}
+
+func (cb *countingRequestBean) Close() error {
+	cb.mu.Lock()
+	cb.closes++
+	cb.mu.Unlock()
+	return nil
+}
+
+func (cb *countingRequestBean) closeCount() int {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	return cb.closes
+}
+
+func (suite *TestSuite) TestMiddlewareClosesEachCloseableRequestBeanOnce() {
+	firstCreated := make(chan *countingRequestBean, 1)
+	secondCreated := make(chan *countingRequestBean, 1)
+	overwritten, err := RegisterBean("firstRequestBean", reflect.TypeFor[*countingRequestBean]())
+	assert.False(suite.T(), overwritten)
+	assert.NoError(suite.T(), err)
+	overwritten, err = RegisterBean("secondRequestBean", reflect.TypeFor[*countingRequestBean]())
+	assert.False(suite.T(), overwritten)
+	assert.NoError(suite.T(), err)
+	err = InitializeContainer()
+	assert.NoError(suite.T(), err)
+	middleware := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		first, ok := r.Context().Value(BeanKey("firstRequestBean")).(*countingRequestBean)
+		assert.True(suite.T(), ok)
+		assert.NotNil(suite.T(), first)
+		second, ok := r.Context().Value(BeanKey("secondRequestBean")).(*countingRequestBean)
+		assert.True(suite.T(), ok)
+		assert.NotNil(suite.T(), second)
+		assert.NotSame(suite.T(), first, second)
+		firstCreated <- first
+		secondCreated <- second
+	}))
+	server := httptest.NewServer(middleware)
+	defer server.Close()
+	resp, err := http.Get(server.URL)
+	assert.NoError(suite.T(), err)
+	if assert.NotNil(suite.T(), resp) {
+		assert.NoError(suite.T(), resp.Body.Close())
+	}
+	first := <-firstCreated
+	second := <-secondCreated
+	bothClosed := make(chan struct{})
+	go func() {
+		for first.closeCount() < 1 || second.closeCount() < 1 {
+			time.Sleep(time.Millisecond)
+		}
+		close(bothClosed)
+	}()
+	select {
+	case <-bothClosed:
+	case <-time.After(time.Second):
+		assert.Fail(suite.T(), "request beans were not closed")
+	}
+	assert.Equal(suite.T(), 1, first.closeCount())
+	assert.Equal(suite.T(), 1, second.closeCount())
 }
 
 func (suite *TestSuite) TestMiddlewareNotInitialized() {
-	overwritten, err := RegisterBean("requestBean", reflect.TypeOf((*requestBean)(nil)))
+	overwritten, err := RegisterBean("requestBean", reflect.TypeFor[*requestBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	middleware := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -1,17 +1,3 @@
-/*
- * Copyright (c) 2024 Go IoC
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
- */
-
 package di
 
 import (
@@ -95,7 +81,7 @@ func (suite *TestSuite) TestBeanIsNotRegistered() {
 
 func (suite *TestSuite) TestBeanFactoryCalledOnce() {
 	var countOfCalls = 0
-	overwritten, err := RegisterBeanFactory("beanId", Singleton, func(context.Context) (interface{}, error) {
+	overwritten, err := RegisterBeanFactory("beanId", Singleton, func(context.Context) (any, error) {
 		countOfCalls++
 		return new(string), nil
 	})
@@ -115,7 +101,7 @@ func (suite *TestSuite) TestRegisterBeanPostprocessorAfterContainerInitializatio
 	err := InitializeContainer()
 	assert.NoError(suite.T(), err)
 	expectedError := errors.New("container is already initialized: can't register bean postprocessor")
-	err = RegisterBeanPostprocessor(reflect.TypeOf((*string)(nil)), nil)
+	err = RegisterBeanPostprocessor(reflect.TypeFor[*string](), nil)
 	if assert.Error(suite.T(), err) {
 		assert.Equal(suite.T(), expectedError, err)
 	}
@@ -123,11 +109,17 @@ func (suite *TestSuite) TestRegisterBeanPostprocessorAfterContainerInitializatio
 
 func (suite *TestSuite) TestRegisterNonReferenceBean() {
 	expectedError := errors.New("bean type must be a pointer")
-	overwritten, err := RegisterBean("", reflect.TypeOf(""))
+	overwritten, err := RegisterBean("", reflect.TypeFor[string]())
 	assert.False(suite.T(), overwritten)
 	if assert.Error(suite.T(), err) {
 		assert.Equal(suite.T(), expectedError, err)
 	}
+}
+
+func (suite *TestSuite) TestRegisterNilBeanType() {
+	overwritten, err := RegisterBean("nil", nil)
+	assert.False(suite.T(), overwritten)
+	assert.EqualError(suite.T(), err, "bean type must be a pointer")
 }
 
 func (suite *TestSuite) TestRegisterNonReferenceBeanInstance() {
@@ -139,8 +131,21 @@ func (suite *TestSuite) TestRegisterNonReferenceBeanInstance() {
 	}
 }
 
+func (suite *TestSuite) TestRegisterNilBeanInstance() {
+	overwritten, err := RegisterBeanInstance("nil", nil)
+	assert.False(suite.T(), overwritten)
+	assert.EqualError(suite.T(), err, "bean instance must be a pointer")
+}
+
+func (suite *TestSuite) TestRegisterTypedNilBeanInstance() {
+	var instance *string
+	overwritten, err := RegisterBeanInstance("nil", instance)
+	assert.False(suite.T(), overwritten)
+	assert.EqualError(suite.T(), err, "bean instance must be a pointer")
+}
+
 func (suite *TestSuite) TestRegisterNonReferenceSingletonBeanFactory() {
-	overwritten, err := RegisterBeanFactory("", Singleton, func(context.Context) (interface{}, error) {
+	overwritten, err := RegisterBeanFactory("", Singleton, func(context.Context) (any, error) {
 		return "", nil
 	})
 	assert.False(suite.T(), overwritten)
@@ -152,8 +157,39 @@ func (suite *TestSuite) TestRegisterNonReferenceSingletonBeanFactory() {
 	}
 }
 
+func (suite *TestSuite) TestRegisterBeanFactoryWithUnsupportedScope() {
+	overwritten, err := RegisterBeanFactory("bean", Scope("invalid"), func(context.Context) (any, error) {
+		return new(string), nil
+	})
+	assert.False(suite.T(), overwritten)
+	assert.EqualError(suite.T(), err, "unsupported scope: invalid")
+}
+
+func (suite *TestSuite) TestRegisterNilBeanFactory() {
+	overwritten, err := RegisterBeanFactory("bean", Singleton, nil)
+	assert.False(suite.T(), overwritten)
+	assert.EqualError(suite.T(), err, "bean factory must not be nil")
+}
+
+func (suite *TestSuite) TestRegisterBeanFactoryReturningNil() {
+	_, err := RegisterBeanFactory("bean", Singleton, func(context.Context) (any, error) {
+		return nil, nil
+	})
+	assert.NoError(suite.T(), err)
+	assert.EqualError(suite.T(), InitializeContainer(), "bean factory must return a non-nil pointer")
+}
+
+func (suite *TestSuite) TestRegisterBeanFactoryReturningTypedNil() {
+	_, err := RegisterBeanFactory("bean", Singleton, func(context.Context) (any, error) {
+		var instance *string
+		return instance, nil
+	})
+	assert.NoError(suite.T(), err)
+	assert.EqualError(suite.T(), InitializeContainer(), "bean factory must return a non-nil pointer")
+}
+
 func (suite *TestSuite) TestRegisterNonReferencePrototypeBeanFactory() {
-	overwritten, err := RegisterBeanFactory("", Prototype, func(context.Context) (interface{}, error) {
+	overwritten, err := RegisterBeanFactory("", Prototype, func(context.Context) (any, error) {
 		return "", nil
 	})
 	assert.False(suite.T(), overwritten)
@@ -173,7 +209,7 @@ func (suite *TestSuite) TestRegisterSingletonBeanUnsupportedScope() {
 		Scope Scope `di.scope:"invalid"`
 	}
 	expectedError := errors.New("unsupported scope: invalid")
-	overwritten, err := RegisterBean("", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	if assert.Error(suite.T(), err) {
 		assert.Equal(suite.T(), expectedError, err)
@@ -185,7 +221,7 @@ func (suite *TestSuite) TestRegisterSingletonBeanNonReferenceDependency() {
 		SomeOtherBean string `di.inject:"someOtherBean"`
 	}
 	expectedError := errors.New(unsupportedDependencyType)
-	overwritten, err := RegisterBean("", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	if assert.Error(suite.T(), err) {
 		assert.Equal(suite.T(), expectedError, err)
@@ -196,7 +232,7 @@ func (suite *TestSuite) TestRegisterSingletonBeanWrongOptionalValue() {
 	type SingletonBean struct {
 		SomeOtherBean *string `di.inject:"someOtherBean" di.optional:"fls"`
 	}
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	expectedError := errors.New("invalid di.optional value: fls")
@@ -210,7 +246,7 @@ func (suite *TestSuite) TestRegisterSingletonBeanMissingImplicitlyRequiredDepend
 	type SingletonBean struct {
 		SomeOtherBean *string `di.inject:"someOtherBean"`
 	}
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	expectedError := errors.New("no dependency found")
@@ -224,7 +260,7 @@ func (suite *TestSuite) TestRegisterSingletonBeanMissingExplicitlyRequiredDepend
 	type SingletonBean struct {
 		SomeOtherBean *string `di.inject:"someOtherBean" di.optional:"false"`
 	}
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	expectedError := errors.New("no dependency found")
@@ -238,7 +274,7 @@ func (suite *TestSuite) TestRegisterSingletonBeanMissingOptionalDependency() {
 	type SingletonBean struct {
 		SomeOtherBean *string `di.inject:"someOtherBean" di.optional:"true"`
 	}
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -261,10 +297,10 @@ func (suite *TestSuite) TestRegisterBeanWithOverwriting() {
 	}
 	type Bean2 struct {
 	}
-	overwritten, err := RegisterBean("bean", reflect.TypeOf((*Bean1)(nil)))
+	overwritten, err := RegisterBean("bean", reflect.TypeFor[*Bean1]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	overwritten, err = RegisterBean("bean", reflect.TypeOf((*Bean2)(nil)))
+	overwritten, err = RegisterBean("bean", reflect.TypeFor[*Bean2]())
 	assert.True(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -280,10 +316,10 @@ func (suite *TestSuite) TestRegisterBeanWithOverwritingFromSingletonToPrototypeS
 	type PrototypeBean struct {
 		Scope Scope `di.scope:"prototype"`
 	}
-	overwritten, err := RegisterBean("bean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("bean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	overwritten, err = RegisterBean("bean", reflect.TypeOf((*PrototypeBean)(nil)))
+	overwritten, err = RegisterBean("bean", reflect.TypeFor[*PrototypeBean]())
 	assert.True(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -297,7 +333,7 @@ func (suite *TestSuite) TestRegisterSingletonBeanImplicitScope() {
 	type SingletonBean struct {
 		someField string
 	}
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -311,7 +347,7 @@ func (suite *TestSuite) TestRegisterSingletonBeanExplicitScope() {
 	type SingletonBean struct {
 		Scope Scope `di.scope:"singleton"`
 	}
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -333,7 +369,7 @@ func (suite *TestSuite) TestRegisterSingletonBeanInstance() {
 }
 
 func (suite *TestSuite) TestRegisterSingletonBeanFactoryWithError() {
-	overwritten, err := RegisterBeanFactory("singletonBean", Singleton, func(context.Context) (interface{}, error) {
+	overwritten, err := RegisterBeanFactory("singletonBean", Singleton, func(context.Context) (any, error) {
 		return nil, errors.New("error in the bean factory")
 	})
 	assert.False(suite.T(), overwritten)
@@ -346,7 +382,7 @@ func (suite *TestSuite) TestRegisterSingletonBeanFactoryWithError() {
 }
 
 func (suite *TestSuite) TestRegisterSingletonBeanFactory() {
-	overwritten, err := RegisterBeanFactory("singletonBean", Singleton, func(context.Context) (interface{}, error) {
+	overwritten, err := RegisterBeanFactory("singletonBean", Singleton, func(context.Context) (any, error) {
 		return new(string), nil
 	})
 	assert.False(suite.T(), overwritten)
@@ -372,7 +408,7 @@ func (suite *TestSuite) TestRegisterPrototypeBean() {
 	type PrototypeBean struct {
 		Scope Scope `di.scope:"prototype"`
 	}
-	overwritten, err := RegisterBean("prototypeBean", reflect.TypeOf((*PrototypeBean)(nil)))
+	overwritten, err := RegisterBean("prototypeBean", reflect.TypeFor[*PrototypeBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -383,7 +419,7 @@ func (suite *TestSuite) TestRegisterPrototypeBean() {
 }
 
 func (suite *TestSuite) TestRegisterPrototypeBeanFactoryWithError() {
-	overwritten, err := RegisterBeanFactory("prototypeBean", Prototype, func(context.Context) (interface{}, error) {
+	overwritten, err := RegisterBeanFactory("prototypeBean", Prototype, func(context.Context) (any, error) {
 		return nil, errors.New("error in the bean factory")
 	})
 	assert.False(suite.T(), overwritten)
@@ -399,7 +435,7 @@ func (suite *TestSuite) TestRegisterPrototypeBeanFactoryWithError() {
 }
 
 func (suite *TestSuite) TestRegisterPrototypeBeanFactory() {
-	overwritten, err := RegisterBeanFactory("prototypeBean", Prototype, func(context.Context) (interface{}, error) {
+	overwritten, err := RegisterBeanFactory("prototypeBean", Prototype, func(context.Context) (any, error) {
 		return new(string), nil
 	})
 	assert.False(suite.T(), overwritten)
@@ -423,7 +459,7 @@ func (suite *TestSuite) TestInjectSlice() {
 	type BeanWithSlice struct {
 		strings *[]string `di.inject:"strings"`
 	}
-	overwritten, err = RegisterBean("beanWithSlice", reflect.TypeOf((*BeanWithSlice)(nil)))
+	overwritten, err = RegisterBean("beanWithSlice", reflect.TypeFor[*BeanWithSlice]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -446,7 +482,7 @@ func (suite *TestSuite) TestInjectMap() {
 	type BeanWithMap struct {
 		dict *map[string]string `di.inject:"dict"`
 	}
-	overwritten, err = RegisterBean("beanWithMap", reflect.TypeOf((*BeanWithMap)(nil)))
+	overwritten, err = RegisterBean("beanWithMap", reflect.TypeFor[*BeanWithMap]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -462,13 +498,13 @@ func (suite *TestSuite) TestInjectMap() {
 }
 
 func (suite *TestSuite) TestInjectBeanFactory() {
-	overwritten, err := RegisterBeanFactory("beanFactory", Singleton, func(context.Context) (interface{}, error) {
+	overwritten, err := RegisterBeanFactory("beanFactory", Singleton, func(context.Context) (any, error) {
 		s := "test"
 		return &s, nil
 	})
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	overwritten, err = RegisterBean("beanWithInjectedBeanFactory", reflect.TypeOf((*beanWithInjectedBeanFactory)(nil)))
+	overwritten, err = RegisterBean("beanWithInjectedBeanFactory", reflect.TypeFor[*beanWithInjectedBeanFactory]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -483,10 +519,12 @@ func (suite *TestSuite) TestInjectBeanFactory() {
 func (suite *TestSuite) TestRegisterBeanFactoryWithOverwritingFromBeanToBeanFactory() {
 	type SingletonBean struct {
 	}
-	overwritten, err := RegisterBean("bean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("bean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	overwritten, err = RegisterBeanFactory("bean", Singleton, func(context.Context) (interface{}, error) {
+	factoryCalls := 0
+	overwritten, err = RegisterBeanFactory("bean", Singleton, func(context.Context) (any, error) {
+		factoryCalls++
 		s := "test_overwritten"
 		return &s, nil
 	})
@@ -497,6 +535,8 @@ func (suite *TestSuite) TestRegisterBeanFactoryWithOverwritingFromBeanToBeanFact
 	instance, err := GetInstanceSafe("bean")
 	assert.NotNil(suite.T(), instance)
 	assert.NoError(suite.T(), err)
+	assert.Equal(suite.T(), 1, factoryCalls)
+	assert.NotContains(suite.T(), GetBeanTypes(), "bean")
 	assert.Equal(suite.T(), "test_overwritten", *instance.(*string))
 }
 
@@ -504,10 +544,10 @@ func (suite *TestSuite) TestRegisterBeanFactoryWithOverwritingFromPrototypeToSin
 	type PrototypeBean struct {
 		Scope Scope `di.scope:"prototype"`
 	}
-	overwritten, err := RegisterBean("bean", reflect.TypeOf((*PrototypeBean)(nil)))
+	overwritten, err := RegisterBean("bean", reflect.TypeFor[*PrototypeBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	overwritten, err = RegisterBeanFactory("bean", Singleton, func(context.Context) (interface{}, error) {
+	overwritten, err = RegisterBeanFactory("bean", Singleton, func(context.Context) (any, error) {
 		s := "test_overwritten"
 		return &s, nil
 	})
@@ -526,7 +566,7 @@ func (suite *TestSuite) TestRegisterBeanFactoryWithOverwritingFromPrototypeToSin
 }
 
 func (suite *TestSuite) TestBeanFunction() {
-	overwritten, err := RegisterBeanFactory("beanFunction", Singleton, func(context.Context) (interface{}, error) {
+	overwritten, err := RegisterBeanFactory("beanFunction", Singleton, func(context.Context) (any, error) {
 		f := func(x int) int {
 			return x + 42
 		}
@@ -551,7 +591,7 @@ func (*failingSingletonBean) PostConstruct() error {
 }
 
 func (suite *TestSuite) TestSingletonPostConstructReturnsError() {
-	overwritten, err := RegisterBean("failingSingletonBean", reflect.TypeOf((*failingSingletonBean)(nil)))
+	overwritten, err := RegisterBean("failingSingletonBean", reflect.TypeFor[*failingSingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	expectedError := errors.New("error message")
@@ -559,6 +599,30 @@ func (suite *TestSuite) TestSingletonPostConstructReturnsError() {
 	if assert.Error(suite.T(), err) {
 		assert.Equal(suite.T(), expectedError, err)
 	}
+}
+
+func (suite *TestSuite) TestFailedInitializationCanBeRetried() {
+	overwritten, err := RegisterBeanInstance("bean", new(string))
+	assert.False(suite.T(), overwritten)
+	assert.NoError(suite.T(), err)
+	postprocessCalls := 0
+	err = RegisterBeanPostprocessor(reflect.TypeFor[*string](), func(any) error {
+		postprocessCalls++
+		if postprocessCalls == 1 {
+			return errors.New("temporary initialization failure")
+		}
+		return nil
+	})
+	assert.NoError(suite.T(), err)
+	assert.EqualError(suite.T(), InitializeContainer(), "temporary initialization failure")
+	instance, err := GetInstanceSafe("bean")
+	assert.Nil(suite.T(), instance)
+	assert.EqualError(suite.T(), err, "container is not initialized: can't lookup instances of beans yet")
+	assert.NoError(suite.T(), InitializeContainer())
+	instance, err = GetInstanceSafe("bean")
+	assert.NoError(suite.T(), err)
+	assert.NotNil(suite.T(), instance)
+	assert.Equal(suite.T(), 2, postprocessCalls)
 }
 
 type failingPrototypeBean struct {
@@ -570,7 +634,7 @@ func (*failingPrototypeBean) PostConstruct() error {
 }
 
 func (suite *TestSuite) TestPrototypePostConstructReturnsError() {
-	overwritten, err := RegisterBean("failingPrototypeBean", reflect.TypeOf((*failingPrototypeBean)(nil)))
+	overwritten, err := RegisterBean("failingPrototypeBean", reflect.TypeFor[*failingPrototypeBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -620,13 +684,13 @@ func (pcb *postConstructBean3) PostConstruct() error {
 }
 
 func (suite *TestSuite) TestPostConstruct() {
-	overwritten, err := RegisterBean("postConstructBean1", reflect.TypeOf((*postConstructBean1)(nil)))
+	overwritten, err := RegisterBean("postConstructBean1", reflect.TypeFor[*postConstructBean1]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	overwritten, err = RegisterBean("postConstructBean2", reflect.TypeOf((*postConstructBean2)(nil)))
+	overwritten, err = RegisterBean("postConstructBean2", reflect.TypeFor[*postConstructBean2]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	overwritten, err = RegisterBean("postConstructBean3", reflect.TypeOf((*postConstructBean3)(nil)))
+	overwritten, err = RegisterBean("postConstructBean3", reflect.TypeFor[*postConstructBean3]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -639,7 +703,7 @@ func (suite *TestSuite) TestBeanPostprocessorReturnsError() {
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	expectedError := errors.New("some error")
-	err = RegisterBeanPostprocessor(reflect.TypeOf((*string)(nil)), func(instance interface{}) error {
+	err = RegisterBeanPostprocessor(reflect.TypeFor[*string](), func(instance any) error {
 		return expectedError
 	})
 	assert.Nil(suite.T(), err)
@@ -655,15 +719,15 @@ type postprocessedBean struct {
 }
 
 func (suite *TestSuite) TestBeanPostprocessors() {
-	overwritten, err := RegisterBean("postprocessedBean", reflect.TypeOf((*postprocessedBean)(nil)))
+	overwritten, err := RegisterBean("postprocessedBean", reflect.TypeFor[*postprocessedBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	err = RegisterBeanPostprocessor(reflect.TypeOf((*postprocessedBean)(nil)), func(instance interface{}) error {
+	err = RegisterBeanPostprocessor(reflect.TypeFor[*postprocessedBean](), func(instance any) error {
 		instance.(*postprocessedBean).a = "Hello, "
 		return nil
 	})
 	assert.Nil(suite.T(), err)
-	err = RegisterBeanPostprocessor(reflect.TypeOf((*postprocessedBean)(nil)), func(instance interface{}) error {
+	err = RegisterBeanPostprocessor(reflect.TypeFor[*postprocessedBean](), func(instance any) error {
 		instance.(*postprocessedBean).b = "world!"
 		return nil
 	})
@@ -683,7 +747,7 @@ type circularBean struct {
 }
 
 func (suite *TestSuite) TestDirectCircularDependency() {
-	overwritten, err := RegisterBean("circularBean", reflect.TypeOf((*circularBean)(nil)))
+	overwritten, err := RegisterBean("circularBean", reflect.TypeFor[*circularBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -696,13 +760,57 @@ func (suite *TestSuite) TestDirectCircularDependency() {
 	}
 }
 
+func (suite *TestSuite) TestSharedPrototypeDependencyIsNotCircular() {
+	type Leaf struct {
+		Scope Scope `di.scope:"prototype"`
+	}
+	type Child struct {
+		Scope Scope `di.scope:"prototype"`
+		Leaf  *Leaf `di.inject:"leaf"`
+	}
+	type Root struct {
+		Child *Child `di.inject:"child"`
+		Leaf  *Leaf  `di.inject:"leaf"`
+	}
+	_, err := RegisterBean("root", reflect.TypeFor[*Root]())
+	assert.NoError(suite.T(), err)
+	_, err = RegisterBean("child", reflect.TypeFor[*Child]())
+	assert.NoError(suite.T(), err)
+	_, err = RegisterBean("leaf", reflect.TypeFor[*Leaf]())
+	assert.NoError(suite.T(), err)
+	assert.NoError(suite.T(), InitializeContainer())
+	root := GetInstance("root").(*Root)
+	assert.NotNil(suite.T(), root.Child.Leaf)
+	assert.NotNil(suite.T(), root.Leaf)
+	assert.NotSame(suite.T(), root.Child.Leaf, root.Leaf)
+}
+
+func (suite *TestSuite) TestFactoryCanLookupPrototypeBean() {
+	type PrototypeBean struct {
+		Scope Scope `di.scope:"prototype"`
+	}
+	_, err := RegisterBean("prototype", reflect.TypeFor[*PrototypeBean]())
+	assert.NoError(suite.T(), err)
+	_, err = RegisterBeanFactory("factory", Prototype, func(context.Context) (any, error) {
+		if _, err := GetInstanceSafe("prototype"); err != nil {
+			return nil, err
+		}
+		return new(string), nil
+	})
+	assert.NoError(suite.T(), err)
+	assert.NoError(suite.T(), InitializeContainer())
+	instance, err := GetInstanceSafe("factory")
+	assert.NoError(suite.T(), err)
+	assert.NotNil(suite.T(), instance)
+}
+
 func (suite *TestSuite) TestInjectByTypeNoCandidatesMandatory() {
 	type OtherBean struct {
 	}
 	type SingletonBean struct {
 		OtherBean *OtherBean `di.inject:""`
 	}
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	expectedError := errors.New("no candidates found for the injection")
@@ -718,7 +826,7 @@ func (suite *TestSuite) TestInjectByTypeNoCandidatesOptional() {
 	type SingletonBean struct {
 		OtherBean *OtherBean `di.inject:"" di.optional:"true"`
 	}
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -734,7 +842,7 @@ func (suite *TestSuite) TestInjectByTypeMoreThanOneCandidate() {
 	type SingletonBean struct {
 		RequestBean *OtherBean `di.inject:""`
 	}
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	overwritten, err = RegisterBeanInstance("candidate1", &OtherBean{})
@@ -743,7 +851,7 @@ func (suite *TestSuite) TestInjectByTypeMoreThanOneCandidate() {
 	overwritten, err = RegisterBeanInstance("candidate2", &OtherBean{})
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	expectedError := errors.New("more then one candidate found for the injection")
+	expectedError := errors.New("more than one candidate found for the injection")
 	err = InitializeContainer()
 	if assert.Error(suite.T(), err) {
 		assert.Equal(suite.T(), expectedError, err)
@@ -756,10 +864,10 @@ func (suite *TestSuite) TestInjectByTypeWithType() {
 	type SingletonBean struct {
 		OtherBean *OtherBean `di.inject:""`
 	}
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	overwritten, err = RegisterBean("otherBean", reflect.TypeOf((*OtherBean)(nil)))
+	overwritten, err = RegisterBean("otherBean", reflect.TypeFor[*OtherBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -783,10 +891,10 @@ func (suite *TestSuite) TestInjectByTypeWithInterface() {
 	type SingletonBean struct {
 		otherBean someInterface `di.inject:""`
 	}
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	overwritten, err = RegisterBean("otherBean", reflect.TypeOf((*otherBean)(nil)))
+	overwritten, err = RegisterBean("otherBean", reflect.TypeFor[*otherBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -800,10 +908,10 @@ func (suite *TestSuite) TestInjectByIDWithInterface() {
 	type SingletonBean struct {
 		otherBean someInterface `di.inject:"otherBean"`
 	}
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	overwritten, err = RegisterBean("otherBean", reflect.TypeOf((*otherBean)(nil)))
+	overwritten, err = RegisterBean("otherBean", reflect.TypeFor[*otherBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -813,13 +921,35 @@ func (suite *TestSuite) TestInjectByIDWithInterface() {
 	assert.NotNil(suite.T(), instance.(*SingletonBean).otherBean)
 }
 
+func (suite *TestSuite) TestInjectByIDWithIncompatibleTypeReturnsError() {
+	type Expected struct{}
+	type Actual struct{}
+	type Holder struct {
+		Value *Expected `di.inject:"actual"`
+	}
+	_, err := RegisterBean("holder", reflect.TypeFor[*Holder]())
+	assert.NoError(suite.T(), err)
+	_, err = RegisterBean("actual", reflect.TypeFor[*Actual]())
+	assert.NoError(suite.T(), err)
+	assert.EqualError(suite.T(), InitializeContainer(), "bean is not assignable to dependency field")
+}
+
+func (suite *TestSuite) TestMapInjectionRejectsNonStringKey() {
+	type Dependency struct{}
+	type Holder struct {
+		Values map[int]*Dependency `di.inject:""`
+	}
+	_, err := RegisterBean("holder", reflect.TypeFor[*Holder]())
+	assert.EqualError(suite.T(), err, unsupportedDependencyType)
+}
+
 func (suite *TestSuite) TestInjectToSliceWithTypeNoCandidatesNotOptional() {
 	type OtherBean struct {
 	}
 	type SingletonBean struct {
 		OtherBeans []*OtherBean `di.inject:""`
 	}
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -836,7 +966,7 @@ func (suite *TestSuite) TestInjectToSliceWithTypeNoCandidatesOptional() {
 	type SingletonBean struct {
 		OtherBeans []*OtherBean `di.inject:"" di.optional:"true"`
 	}
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -852,10 +982,10 @@ func (suite *TestSuite) TestInjectToSliceWithType() {
 	type SingletonBean struct {
 		OtherBeans []*OtherBean `di.inject:""`
 	}
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	overwritten, err = RegisterBean("otherBean", reflect.TypeOf((*OtherBean)(nil)))
+	overwritten, err = RegisterBean("otherBean", reflect.TypeFor[*OtherBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -870,10 +1000,10 @@ func (suite *TestSuite) TestInjectToSliceWithInterface() {
 	type SingletonBean struct {
 		otherBeans []someInterface `di.inject:""`
 	}
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	overwritten, err = RegisterBean("otherBean", reflect.TypeOf((*otherBean)(nil)))
+	overwritten, err = RegisterBean("otherBean", reflect.TypeFor[*otherBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -890,7 +1020,7 @@ func (suite *TestSuite) TestInjectToMapWithTypeNoCandidatesNotOptional() {
 	type SingletonBean struct {
 		OtherBeans map[string]*OtherBean `di.inject:""`
 	}
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -907,7 +1037,7 @@ func (suite *TestSuite) TestInjectToMapWithTypeNoCandidatesOptional() {
 	type SingletonBean struct {
 		OtherBeans map[string]*OtherBean `di.inject:"" di.optional:"true"`
 	}
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -923,10 +1053,10 @@ func (suite *TestSuite) TestInjectToMapWithType() {
 	type SingletonBean struct {
 		OtherBeans map[string]*OtherBean `di.inject:""`
 	}
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	overwritten, err = RegisterBean("otherBean", reflect.TypeOf((*OtherBean)(nil)))
+	overwritten, err = RegisterBean("otherBean", reflect.TypeFor[*OtherBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -942,10 +1072,10 @@ func (suite *TestSuite) TestInjectToMapWithInterface() {
 	type SingletonBean struct {
 		otherBeans map[string]someInterface `di.inject:""`
 	}
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	overwritten, err = RegisterBean("otherBean", reflect.TypeOf((*otherBean)(nil)))
+	overwritten, err = RegisterBean("otherBean", reflect.TypeFor[*otherBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -964,10 +1094,10 @@ func (suite *TestSuite) TestInjectRequestBean() {
 	type SingletonBean struct {
 		RequestBean *RequestBean `di.inject:"requestBean"`
 	}
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	overwritten, err = RegisterBean("requestBean", reflect.TypeOf((*RequestBean)(nil)))
+	overwritten, err = RegisterBean("requestBean", reflect.TypeFor[*RequestBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	expectedError := errors.New(requestScopedBeansCantBeInjected)
@@ -981,7 +1111,7 @@ func (suite *TestSuite) TestRequestBeanRetrieval() {
 	type RequestBean struct {
 		Scope Scope `di.scope:"request"`
 	}
-	overwritten, err := RegisterBean("requestBean", reflect.TypeOf((*RequestBean)(nil)))
+	overwritten, err := RegisterBean("requestBean", reflect.TypeFor[*RequestBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -998,7 +1128,7 @@ func (suite *TestSuite) TestRequestBeanRetrieval() {
 }
 
 func (suite *TestSuite) TestFailRequestBeanRetrieval() {
-	overwritten, err := RegisterBeanFactory("requestBean", Request, func(context.Context) (interface{}, error) {
+	overwritten, err := RegisterBeanFactory("requestBean", Request, func(context.Context) (any, error) {
 		return nil, errors.New("cannot initialize request bean")
 	})
 	assert.False(suite.T(), overwritten)
@@ -1019,7 +1149,7 @@ func (cab *contextAwareBean) SetContext(ctx context.Context) {
 }
 
 func (suite *TestSuite) TestContextAwareBean() {
-	overwritten, err := RegisterBean("contextAwareBean", reflect.TypeOf((*contextAwareBean)(nil)))
+	overwritten, err := RegisterBean("contextAwareBean", reflect.TypeFor[*contextAwareBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -1032,7 +1162,7 @@ func (suite *TestSuite) TestContextAwareBean() {
 
 func (suite *TestSuite) TestContextAwareBeanFactory() {
 	var outerCtx context.Context
-	overwritten, err := RegisterBeanFactory("beanId", Singleton, func(ctx context.Context) (interface{}, error) {
+	overwritten, err := RegisterBeanFactory("beanId", Singleton, func(ctx context.Context) (any, error) {
 		outerCtx = ctx
 		return new(string), nil
 	})
@@ -1051,7 +1181,7 @@ func (suite *TestSuite) TestGetBeanTypes() {
 	type SomeBean struct {
 		Scope Scope `di.scope:"prototype"`
 	}
-	overwritten, err := RegisterBean("bean", reflect.TypeOf((*SomeBean)(nil)))
+	overwritten, err := RegisterBean("bean", reflect.TypeFor[*SomeBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	overwritten, err = RegisterBeanInstance("beanInstance", new(string))
@@ -1061,10 +1191,10 @@ func (suite *TestSuite) TestGetBeanTypes() {
 	assert.Len(suite.T(), beansTypes, 2)
 	assert.Contains(suite.T(), beansTypes, "bean")
 	bean := beansTypes["bean"]
-	assert.Equal(suite.T(), reflect.TypeOf((*SomeBean)(nil)), bean)
+	assert.Equal(suite.T(), reflect.TypeFor[*SomeBean](), bean)
 	assert.Contains(suite.T(), beansTypes, "beanInstance")
 	beanInstance := beansTypes["beanInstance"]
-	assert.Equal(suite.T(), reflect.TypeOf((*string)(nil)), beanInstance)
+	assert.Equal(suite.T(), reflect.TypeFor[*string](), beanInstance)
 	beansTypes["newBean"] = nil
 	assert.Len(suite.T(), GetBeanTypes(), 2)
 }
@@ -1073,13 +1203,13 @@ func (suite *TestSuite) TestGetBeanScopes() {
 	type SomeBean struct {
 		Scope Scope `di.scope:"prototype"`
 	}
-	overwritten, err := RegisterBean("bean", reflect.TypeOf((*SomeBean)(nil)))
+	overwritten, err := RegisterBean("bean", reflect.TypeFor[*SomeBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	overwritten, err = RegisterBeanInstance("beanInstance", new(string))
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	overwritten, err = RegisterBeanFactory("beanFactory", Request, func(context.Context) (interface{}, error) {
+	overwritten, err = RegisterBeanFactory("beanFactory", Request, func(context.Context) (any, error) {
 		return new(string), nil
 	})
 	assert.False(suite.T(), overwritten)
@@ -1121,7 +1251,7 @@ func (*SingletonBeanWithErrorOnClose) Close() error {
 }
 
 func (suite *TestSuite) TestShutdown() {
-	bean, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBeanWithClose)(nil)))
+	bean, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBeanWithClose]())
 	assert.NoError(suite.T(), err)
 	assert.NotNil(suite.T(), bean)
 	err = InitializeContainer()
@@ -1134,7 +1264,7 @@ func (suite *TestSuite) TestShutdown() {
 func (suite *TestSuite) TestShutdownNothingToClose() {
 	type SingletonBean struct {
 	}
-	bean, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBean)(nil)))
+	bean, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBean]())
 	assert.NoError(suite.T(), err)
 	assert.NotNil(suite.T(), bean)
 	err = InitializeContainer()
@@ -1143,7 +1273,7 @@ func (suite *TestSuite) TestShutdownNothingToClose() {
 }
 
 func (suite *TestSuite) TestShutdownErrorOnClose() {
-	_, _ = RegisterBean("singletonBeanWithErrorOnClose", reflect.TypeOf((*SingletonBeanWithErrorOnClose)(nil)))
+	_, _ = RegisterBean("singletonBeanWithErrorOnClose", reflect.TypeFor[*SingletonBeanWithErrorOnClose]())
 	err := InitializeContainer()
 	assert.NoError(suite.T(), err)
 	assert.Nil(suite.T(), singletonBeansWithErrorOnClose)
@@ -1154,9 +1284,9 @@ func (suite *TestSuite) TestShutdownErrorOnClose() {
 func (suite *TestSuite) TestShutdownContinueOnError() {
 	//cause of map usage internally in RegisterBean and order is unknown
 	for i := 1; i < 10; i++ {
-		_, _ = RegisterBean("a"+strconv.Itoa(i), reflect.TypeOf((*SingletonBeanWithClose)(nil)))
+		_, _ = RegisterBean("a"+strconv.Itoa(i), reflect.TypeFor[*SingletonBeanWithClose]())
 		i++
-		_, _ = RegisterBean("a"+strconv.Itoa(i), reflect.TypeOf((*SingletonBeanWithErrorOnClose)(nil)))
+		_, _ = RegisterBean("a"+strconv.Itoa(i), reflect.TypeFor[*SingletonBeanWithErrorOnClose]())
 	}
 	err := InitializeContainer()
 	assert.NoError(suite.T(), err)
@@ -1175,11 +1305,11 @@ func (suite *TestSuite) TestInjectInParent() {
 		SingletonBeanParent
 		otherBean2 someInterface `di.inject:""`
 	}
-	
-	overwritten, err := RegisterBean("singletonBean", reflect.TypeOf((*SingletonBeanChild)(nil)))
+
+	overwritten, err := RegisterBean("singletonBean", reflect.TypeFor[*SingletonBeanChild]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	overwritten, err = RegisterBean("otherBean", reflect.TypeOf((*otherBean)(nil)))
+	overwritten, err = RegisterBean("otherBean", reflect.TypeFor[*otherBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
@@ -1200,9 +1330,9 @@ type SingletonInnerBean struct {
 }
 
 type SingletonConfiguredBean struct {
-	innerConfigBean *SingletonConfiguringInnerBean `di.inject:""`
-	innerBean *SingletonInnerBean `di.inject:""`
-	value int
+	innerConfigBean     *SingletonConfiguringInnerBean `di.inject:""`
+	innerBean           *SingletonInnerBean            `di.inject:""`
+	value               int
 	postConstructCalled bool
 }
 
@@ -1233,20 +1363,22 @@ func (bean *SingletonConfiguringInnerBean) Configure(conf *Config2) error {
 }
 
 func (suite *TestSuite) TestInjectConfiguration() {
-	overwritten, err := RegisterBean("singletonBean1", reflect.TypeOf((*SingletonConfiguredBean)(nil)))
+	overwritten, err := RegisterBean("singletonBean1", reflect.TypeFor[*SingletonConfiguredBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	overwritten, err = RegisterBean("singletonBean2", reflect.TypeOf((*SingletonConfiguredBean)(nil)))
+	overwritten, err = RegisterBean("singletonBean2", reflect.TypeFor[*SingletonConfiguredBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	overwritten, err = RegisterBean("innerConfigBean", reflect.TypeOf((*SingletonConfiguringInnerBean)(nil)))
+	overwritten, err = RegisterBean("innerConfigBean", reflect.TypeFor[*SingletonConfiguringInnerBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	overwritten, err = RegisterBean("innerBean", reflect.TypeOf((*SingletonInnerBean)(nil)))
+	overwritten, err = RegisterBean("innerBean", reflect.TypeFor[*SingletonInnerBean]())
 	assert.False(suite.T(), overwritten)
 	assert.NoError(suite.T(), err)
-	RegisterBeanConfiguration(&Config1{Conf: 11})
-	RegisterBeanConfiguration(&Config2{Conf: 22})
+	err = RegisterBeanConfiguration(&Config1{Conf: 11})
+	assert.NoError(suite.T(), err)
+	err = RegisterBeanConfiguration(&Config2{Conf: 22})
+	assert.NoError(suite.T(), err)
 	err = InitializeContainer()
 	assert.NoError(suite.T(), err)
 	instance, err := GetInstanceSafe("singletonBean1")
